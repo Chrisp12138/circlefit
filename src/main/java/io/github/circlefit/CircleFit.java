@@ -7,6 +7,7 @@ import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.Envelope;
 import org.locationtech.jts.geom.LinearRing;
 import org.locationtech.jts.geom.Polygon;
+import org.locationtech.jts.operation.distance.IndexedFacetDistance;
 import org.locationtech.jts.index.strtree.STRtree;
 
 import java.util.ArrayList;
@@ -130,43 +131,50 @@ public final class CircleFit {
             return new ArrayList<>();
         }
 
+        IndexedFacetDistance boundaryIndex = new IndexedFacetDistance(shrunkPolygon.getExteriorRing());
         STRtree obstacleTree = buildObstacleTree();
+        STRtree candidateTree = buildCandidateTree(candidates);
+        double maxCandidateRadius = 0;
+        for (Candidate candidate : candidates) {
+            maxCandidateRadius = Math.max(maxCandidateRadius, candidate.radius);
+        }
 
-        // Greedy: max-heap on radius; each placement shrinks neighbors.
+        // Greedy with lazy-deletion heap: stale entries are skipped on poll,
+        // only affected neighbors are re-pushed after each placement.
         PriorityQueue<Candidate> queue = new PriorityQueue<>(
                 candidates.size(), Comparator.comparingDouble((Candidate c) -> c.radius).reversed());
         queue.addAll(candidates);
 
         List<Circle> placed = new ArrayList<>();
-        List<Candidate> active = new ArrayList<>(candidates);
         while (!queue.isEmpty()) {
             Candidate best = queue.poll();
-            if (!active.contains(best)) {
+            if (best.placed || best.stale) {
                 continue;
             }
-            if (best.radius < minRadius) {
-                continue;
-            }
+            best.placed = true;
             placed.add(new Circle(best.x, best.y, best.radius));
-            active.remove(best);
 
-            List<ExistingCircle> nearby = queryNearby(obstacleTree, best.x, best.y, best.radius + gridResolution * 3);
-            for (Candidate candidate : active) {
+            double searchRadius = best.radius + maxCandidateRadius;
+            List<Candidate> neighbors = queryCandidates(candidateTree, best.x, best.y, searchRadius);
+            for (Candidate candidate : neighbors) {
+                if (candidate.placed) {
+                    continue;
+                }
                 double dist = Math.hypot(candidate.x - best.x, candidate.y - best.y);
                 double clearance = dist - best.radius;
                 if (clearance < candidate.radius) {
+                    candidate.stale = true;
                     candidate.radius = Math.max(clearance, 0);
+                    queue.offer(candidate);
                 }
             }
-            // Re-add updated candidates for re-selection.
-            queue.clear();
-            queue.addAll(active);
         }
         return placed;
     }
 
     private List<Candidate> generateCandidates(Polygon shrunk) {
         Envelope env = shrunk.getEnvelopeInternal();
+        IndexedFacetDistance boundaryIndex = new IndexedFacetDistance(shrunk.getExteriorRing());
         List<Candidate> candidates = new ArrayList<>();
         for (double x = env.getMinX() + gridResolution / 2; x < env.getMaxX(); x += gridResolution) {
             for (double y = env.getMinY() + gridResolution / 2; y < env.getMaxY(); y += gridResolution) {
@@ -174,7 +182,7 @@ public final class CircleFit {
                 if (!shrunk.contains(geometryFactory.createPoint(coordinate))) {
                     continue;
                 }
-                double maxRadius = computeMaxRadius(x, y, shrunk);
+                double maxRadius = computeMaxRadius(x, y, shrunk, boundaryIndex);
                 if (maxRadius >= minRadius) {
                     candidates.add(new Candidate(x, y, maxRadius));
                 }
@@ -183,14 +191,29 @@ public final class CircleFit {
         return candidates;
     }
 
-    private double computeMaxRadius(double x, double y, Polygon shrunk) {
-        double boundaryClearance = shrunk.getExteriorRing().distance(geometryFactory.createPoint(new Coordinate(x, y)));
+    private double computeMaxRadius(double x, double y, Polygon shrunk, IndexedFacetDistance boundaryIndex) {
+        double boundaryClearance = boundaryIndex.distance(geometryFactory.createPoint(new Coordinate(x, y)));
         double radius = boundaryClearance;
         for (ExistingCircle obstacle : obstacles) {
             double dist = Math.hypot(x - obstacle.getX(), y - obstacle.getY()) - obstacle.getRadius();
             radius = Math.min(radius, dist);
         }
         return Math.max(radius, 0);
+    }
+
+    private STRtree buildCandidateTree(List<Candidate> candidates) {
+        STRtree tree = new STRtree();
+        for (Candidate candidate : candidates) {
+            tree.insert(new Envelope(candidate.x, candidate.x, candidate.y, candidate.y), candidate);
+        }
+        tree.build();
+        return tree;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Candidate> queryCandidates(STRtree tree, double x, double y, double searchRadius) {
+        Envelope env = new Envelope(x - searchRadius, x + searchRadius, y - searchRadius, y + searchRadius);
+        return tree.query(env);
     }
 
     private STRtree buildObstacleTree() {
@@ -228,6 +251,8 @@ public final class CircleFit {
         final double x;
         final double y;
         double radius;
+        boolean placed;
+        boolean stale;
 
         Candidate(double x, double y, double radius) {
             this.x = x;
