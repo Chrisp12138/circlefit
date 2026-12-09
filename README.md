@@ -1,8 +1,24 @@
 # circlefit
 
-Finds the largest non-overlapping circles that fit inside a polygon while avoiding existing circular obstacles.
+<p align="center">
+  <img src="https://img.shields.io/badge/Java-11+-blue" alt="Java 11+">
+  <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="Apache 2.0">
+  <img src="https://img.shields.io/maven-central/v/io.github.chrisp12138/circlefit" alt="Maven Central">
+</p>
 
-circlefit 是一个轻量 Java 几何库,解决"在多边形内放置不重叠的圆、避开已有圆形障碍物"的问题。典型场景:设施选址覆盖缺口分析(环卫、应急、基站、门店)、板材排样、气泡图布局。
+**circlefit** finds the largest non-overlapping circles that fit inside a polygon while avoiding existing circular obstacles.
+
+circlefit 是一个轻量 Java 几何库,解决"在多边形内放置不重叠的圆、避开已有圆形障碍物"的问题。
+
+**典型场景**
+
+| 场景 | 问题 |
+|------|------|
+| 环卫设施规划 | 区域内已有转运站,哪里还缺?新站服务半径最大能设多大? |
+| 应急设施选址 | 消防站/医院服务圆覆盖盲区分析 |
+| 通信基站 | 已有基站覆盖圆之外的弱覆盖区域 |
+| 零售选址 | 门店服务圈内未覆盖的最大空隙 |
+| 制造排样 | 异形板材内排样圆件 |
 
 ## 安装
 
@@ -35,9 +51,9 @@ List<double[]> existing = List.of(
 List<double[]> result = CircleFit.wgs84(boundary, existing, 500, 200);
 
 for (double[] circle : result) {
-    double lon = circle[0];
+    double lon = circle[0];           // 推荐建设位置
     double lat = circle[1];
-    double radiusMeters = circle[2];  // 推荐建设位置与最大服务半径
+    double radiusMeters = circle[2];  // 最大安全服务半径(米)
 }
 ```
 
@@ -53,12 +69,35 @@ CircleFit fitter = CircleFit.inMeters(
 List<Circle> circles = fitter.fit();
 ```
 
+### 参数说明
+
+| 参数 | 单位 | 说明 |
+|------|------|------|
+| `minRadius` | 米 | 生成圆的最小半径;小于该半径的空隙直接忽略 |
+| `gridResolution` | 米 | 候选网格间距。越小越精确、越慢;建议为 minRadius 的 1/4~1/2 |
+
+## 返回值约定
+
+- 圆按**半径降序**排列,第一个圆就是区域内最大空隙。
+- 半径单位统一为**米**(无论输入是经纬度还是投影坐标)。
+- 结果圆之间**互不重叠**,且与已有圆**保持 minRadius 以上的间距**。
+
 ## 算法
 
 1. 多边形向内收缩 `minRadius`(buffer 负值),保证生成的圆完全在边界内。
 2. 按 `gridResolution` 撒网格候选点,只保留落在收缩多边形内的点。
 3. 对每个候选点计算最大可行半径 = min(到边界距离, 到每个已有圆的圆边距离)。
 4. 贪心:优先队列反复取最大圆,放置后收缩周围候选点的半径,R-tree 加速障碍查询。
+
+## 与同类工具对比
+
+| | circlefit | JTS MaximumInscribedCircle | Esri Location-Allocation |
+|---|---|---|---|
+| 圆形障碍物 | ✅ | ❌ | ❌ |
+| 多个圆输出 | ✅ | ❌(单圆) | ❌ |
+| 依赖 | JTS + Proj4j | 仅 JTS | ArcGIS Network Analyst(商业) |
+| 路网距离 | ❌ | ❌ | ✅ |
+| 适合 | 覆盖缺口初筛 | 单一最大内嵌圆 | 精确选址优化 |
 
 ## 局限(诚实说明)
 
