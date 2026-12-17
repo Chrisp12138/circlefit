@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="376" viewBox="0 0 720 376" role="img" aria-labelledby="title desc" xml:lang="zh-CN">
+  <title id="title">矩形内的贪心布点</title>
+  <desc id="desc">230 米乘 200 米的场地中，依次放入半径为 95、27.07、25 米的圆。B 的原候选半径为 35 米，缩小后与 A 相切。</desc>
+  <style>
+    svg { color: #21313c; --accent: #0963ae; --guide: #647987; --paper: #fff }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #dce7ee; --accent: #79c2ff; --guide: #9fb5c2; --paper: #0d1117 }
+    }
+    text { fill: currentColor; font: 17px "Segoe UI", "Microsoft YaHei", sans-serif }
+    .outline { fill: none; stroke: currentColor; stroke-width: 1.7 }
+    .guide { fill: none; stroke: var(--guide); stroke-width: 1.2 }
+    .accent { color: var(--accent); font-weight: 600 }
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto-start-reverse">
+      <path fill="var(--guide)" d="M0 0 8 3 0 6Z"/>
+    </marker>
+    <path id="cross" class="outline" d="M-7 0H7M0-7V7"/>
+  </defs>
+  <rect width="100%" height="100%" fill="var(--paper)"/>
+  <g class="guide">
+    <path d="M64 48V15M409 48V15M58 54H14M58 354H14"/>
+    <path d="M64 26H210" marker-start="url(#arrow)"/>
+    <path d="M409 26H263" marker-start="url(#arrow)"/>
+    <path d="M25 54V178" marker-start="url(#arrow)"/>
+    <path d="M25 354V230" marker-start="url(#arrow)"/>
+  </g>
+  <text x="236.5" y="32" text-anchor="middle">230</text>
+  <text transform="translate(31 204) rotate(-90)" text-anchor="middle">200</text>
+  <rect class="outline" x="64" y="54" width="345" height="300"/>
+  <circle class="outline" cx="206.5" cy="211.5" r="142.5"/>
+  <circle class="outline" cx="356.5" cy="316.5" r="37.5"/>
+  <circle class="guide" cx="356.5" cy="106.5" r="52.5" stroke-dasharray="6 4"/>
+  <circle cx="356.5" cy="106.5" r="40.5983" fill="none" stroke="var(--accent)" stroke-width="2.4"/>
+  <path class="guide" d="M206.5 211.5 356.5 106.5" stroke-dasharray="12 4 2 4"/>
+  <circle cx="323.24" cy="129.78" r="3.8" fill="var(--accent)"/>
+  <use href="#cross" x="206.5" y="211.5"/>
+  <use href="#cross" x="356.5" y="106.5"/>
+  <use href="#cross" x="356.5" y="316.5"/>
+  <text x="183" y="204">A</text>
+  <text class="accent" x="365" y="98">B</text>
+  <text x="366" y="308">C</text>
+  <path class="guide" d="M206.5 211.5H411L446 190H460M356.5 316.5H421L446 292H460"/>
+  <path d="M356.5 106.5H423L446 85H460" fill="none" stroke="var(--accent)" stroke-width="1.4"/>
+  <text class="accent" x="472" y="91">B　R 35 → 27.07</text>
+  <text x="472" y="119">(195, 165)</text>
+  <text x="472" y="196">A　R 95</text>
+  <text x="472" y="224">(95, 95)</text>
+  <text x="472" y="298">C　R 25</text>
+  <text x="472" y="326">(195, 25)</text>
+  <text x="646" y="32">单位 m</text>
+</svg>

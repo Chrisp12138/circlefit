@@ -11,8 +11,8 @@ public final class ExistingCircle {
     private final double radius;
 
     public ExistingCircle(double x, double y, double radius) {
-        if (radius < 0) {
-            throw new IllegalArgumentException("radius must be non-negative");
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(radius) || radius < 0) {
+            throw new IllegalArgumentException("coordinates and radius must be finite, radius must be non-negative");
         }
         this.x = x;
         this.y = y;

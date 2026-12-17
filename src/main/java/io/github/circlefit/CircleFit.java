@@ -1,32 +1,25 @@
 package io.github.circlefit;
 
-import org.locationtech.proj4j.ProjCoordinate;
+import org.locationtech.jts.algorithm.locate.IndexedPointInAreaLocator;
 import org.locationtech.jts.geom.Coordinate;
-import org.locationtech.jts.geom.Geometry;
-import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.Envelope;
-import org.locationtech.jts.geom.LinearRing;
+import org.locationtech.jts.geom.GeometryFactory;
+import org.locationtech.jts.geom.Location;
 import org.locationtech.jts.geom.Polygon;
-import org.locationtech.jts.operation.distance.IndexedFacetDistance;
+import org.locationtech.jts.index.ItemVisitor;
 import org.locationtech.jts.index.strtree.STRtree;
+import org.locationtech.jts.operation.distance.IndexedFacetDistance;
+import org.locationtech.proj4j.ProjCoordinate;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
-import java.util.PriorityQueue;
 
 /**
- * Finds a greedy set of non-overlapping circles inscribed in a polygon,
- * avoiding existing circular obstacles. Coordinates are in meters within a
- * projected CRS; use {@link CircleFit#wgs84} for geographic input.
- *
- * <p>The algorithm: shrink the polygon by the minimum radius, generate
- * candidate centers on a grid, compute each candidate's maximum feasible
- * radius, then greedily place the largest remaining circle using a priority
- * queue and R-tree-accelerated obstacle queries.
+ * Greedily packs a simple polygon with non-overlapping circles on a regular
+ * grid, avoiding circular obstacles. All distances are in projected meters.
+ * Use {@link CircleFit#wgs84} for local geographic input.
  */
 public final class CircleFit {
-    private final GeometryFactory geometryFactory = new GeometryFactory();
     private final Polygon boundary;
     private final List<ExistingCircle> obstacles;
     private final double minRadius;
@@ -41,223 +34,293 @@ public final class CircleFit {
     }
 
     /**
-     * Creates a fitter in projected meter coordinates.
+     * Creates a reusable fitter for projected coordinates in meters.
      *
-     * @param boundary       the polygon boundary (closed or open ring accepted)
-     * @param obstacles      existing circles to avoid, may be empty
-     * @param minRadius      minimum circle radius in meters
+     * @param boundary the simple polygon boundary, open or closed
+     * @param obstacles existing circles to avoid, null or empty for none
+     * @param minRadius minimum circle radius in meters
      * @param gridResolution candidate grid spacing in meters
+     * @return a fitter with a snapshot of both inputs
      */
-    public static CircleFit inMeters(double[][] boundary,
-                                     List<ExistingCircle> obstacles,
-                                     double minRadius,
-                                     double gridResolution) {
-        return new CircleFit(buildPolygon(boundary), obstacles, minRadius, gridResolution);
+    public static CircleFit inMeters(double[][] boundary, List<ExistingCircle> obstacles,
+                                     double minRadius, double gridResolution) {
+        validateRing(boundary);
+        if (obstacles != null) {
+            for (ExistingCircle obstacle : obstacles) {
+                if (obstacle == null) {
+                    throw new IllegalArgumentException("obstacle must not be null");
+                }
+            }
+        }
+        return new CircleFit(buildPolygon(boundary), obstacles == null ? List.of() : List.copyOf(obstacles),
+                minRadius, gridResolution);
     }
 
     /**
-     * Creates a fitter with WGS84 lon/lat input, projecting to UTM internally.
+     * Projects a local WGS84 area to one UTM zone, packs it and converts centers back.
      *
-     * @param boundaryLonLat polygon vertices as {lon, lat} pairs
-     * @param obstaclesWgs84 existing circles in lon/lat with meter radii
-     * @param minRadius      minimum circle radius in meters
+     * @param boundaryLonLat polygon vertices as longitude/latitude pairs
+     * @param obstaclesWgs84 longitude, latitude and radius in meters, null or empty for none
+     * @param minRadius minimum circle radius in meters
      * @param gridResolution candidate grid spacing in meters
-     * @return result circles in lon/lat with meter radii
+     * @return longitude, latitude and projected radius in meters for each placement
      */
-    public static List<double[]> wgs84(double[][] boundaryLonLat,
-                                       List<double[]> obstaclesWgs84,
-                                       double minRadius,
-                                       double gridResolution) {
-        if (boundaryLonLat == null || boundaryLonLat.length < 3) {
-            throw new IllegalArgumentException("boundary must have at least 3 vertices");
+    public static List<double[]> wgs84(double[][] boundaryLonLat, List<double[]> obstaclesWgs84,
+                                       double minRadius, double gridResolution) {
+        validateRing(boundaryLonLat);
+        GeoProjector projector = GeoProjector.forBoundary(boundaryLonLat);
+        double[][] projected = new double[boundaryLonLat.length][];
+        for (int index = 0; index < boundaryLonLat.length; index++) {
+            double[] vertex = boundaryLonLat[index];
+            ProjCoordinate point = projector.toUtm(vertex[0], vertex[1]);
+            projected[index] = new double[]{point.x, point.y};
         }
-        double centerLon = 0;
-        double centerLat = 0;
-        for (double[] vertex : boundaryLonLat) {
-            centerLon += vertex[0];
-            centerLat += vertex[1];
-        }
-        centerLon /= boundaryLonLat.length;
-        centerLat /= boundaryLonLat.length;
-
-        GeoProjector projector = GeoProjector.forLocation(centerLon, centerLat);
-
-        double[][] projectedBoundary = new double[boundaryLonLat.length][];
-        for (int i = 0; i < boundaryLonLat.length; i++) {
-            ProjCoordinate p = projector.toUtm(boundaryLonLat[i][0], boundaryLonLat[i][1]);
-            projectedBoundary[i] = new double[]{p.x, p.y};
-        }
-
-        List<ExistingCircle> projectedObstacles = new ArrayList<>();
+        List<ExistingCircle> obstacles = new ArrayList<>();
         if (obstaclesWgs84 != null) {
             for (double[] obstacle : obstaclesWgs84) {
-                ProjCoordinate p = projector.toUtm(obstacle[0], obstacle[1]);
-                projectedObstacles.add(new ExistingCircle(p.x, p.y, obstacle[2]));
+                if (obstacle == null || obstacle.length < 3) {
+                    throw new IllegalArgumentException("expected longitude, latitude and radius");
+                }
+                ProjCoordinate point = projector.toUtm(obstacle[0], obstacle[1]);
+                obstacles.add(new ExistingCircle(point.x, point.y, obstacle[2]));
             }
         }
-
-        List<Circle> result = inMeters(projectedBoundary, projectedObstacles,
-                minRadius, gridResolution).fit();
-
-        List<double[]> wgs84Result = new ArrayList<>(result.size());
-        for (Circle circle : result) {
-            ProjCoordinate p = projector.toWgs84(circle.getX(), circle.getY());
-            wgs84Result.add(new double[]{p.x, p.y, circle.getRadius()});
+        List<double[]> result = new ArrayList<>();
+        for (Circle circle : inMeters(projected, obstacles, minRadius, gridResolution).fit()) {
+            ProjCoordinate point = projector.toWgs84(circle.getX(), circle.getY());
+            result.add(new double[]{point.x, point.y, circle.getRadius()});
         }
-        return wgs84Result;
+        return result;
     }
 
     /**
-     * Runs the greedy circle placement.
+     * Runs greedy placement until no grid point admits the minimum radius.
      *
-     * @return placed circles sorted by descending radius
+     * @return circles in descending radius order, breaking ties by x then y
      */
     public List<Circle> fit() {
-        if (minRadius <= 0) {
-            throw new IllegalArgumentException("minRadius must be positive");
+        if (!Double.isFinite(minRadius) || minRadius <= 0
+                || !Double.isFinite(gridResolution) || gridResolution <= 0) {
+            throw new IllegalArgumentException("minRadius and gridResolution must be finite and positive");
         }
-        if (gridResolution <= 0) {
-            throw new IllegalArgumentException("gridResolution must be positive");
-        }
-
-        Geometry shrunk = boundary.buffer(-minRadius);
-        if (shrunk.isEmpty() || !(shrunk instanceof Polygon)) {
-            return new ArrayList<>();
-        }
-        Polygon shrunkPolygon = (Polygon) shrunk;
-
-        List<Candidate> candidates = generateCandidates(shrunkPolygon);
-        if (candidates.isEmpty()) {
-            return new ArrayList<>();
-        }
-
-        IndexedFacetDistance boundaryIndex = new IndexedFacetDistance(shrunkPolygon.getExteriorRing());
-        STRtree obstacleTree = buildObstacleTree();
-        STRtree candidateTree = buildCandidateTree(candidates);
-        double maxCandidateRadius = 0;
-        for (Candidate candidate : candidates) {
-            maxCandidateRadius = Math.max(maxCandidateRadius, candidate.radius);
-        }
-
-        // Greedy with lazy-deletion heap: stale entries are skipped on poll,
-        // only affected neighbors are re-pushed after each placement.
-        PriorityQueue<Candidate> queue = new PriorityQueue<>(
-                candidates.size(), Comparator.comparingDouble((Candidate c) -> c.radius).reversed());
-        queue.addAll(candidates);
-
+        Envelope bounds = boundary.getEnvelopeInternal();
         List<Circle> placed = new ArrayList<>();
-        while (!queue.isEmpty()) {
-            Candidate best = queue.poll();
-            if (best.placed || best.stale) {
-                continue;
-            }
-            best.placed = true;
-            placed.add(new Circle(best.x, best.y, best.radius));
+        if (Math.min(bounds.getWidth(), bounds.getHeight()) < 2 * minRadius) {
+            return placed;
+        }
 
-            double searchRadius = best.radius + maxCandidateRadius;
-            List<Candidate> neighbors = queryCandidates(candidateTree, best.x, best.y, searchRadius);
-            for (Candidate candidate : neighbors) {
-                if (candidate.placed) {
-                    continue;
-                }
-                double dist = Math.hypot(candidate.x - best.x, candidate.y - best.y);
-                double clearance = dist - best.radius;
-                if (clearance < candidate.radius) {
-                    candidate.stale = true;
-                    candidate.radius = Math.max(clearance, 0);
-                    queue.offer(candidate);
+        int columns = axisCount(bounds.getWidth());
+        int rows = axisCount(bounds.getHeight());
+        long cells = (long) columns * rows;
+        if (cells > Integer.MAX_VALUE - 8
+                || 16 * cells + 8L * (columns + (long) rows) > Runtime.getRuntime().maxMemory()) {
+            throw new IllegalArgumentException("grid too large, increase gridResolution");
+        }
+        double[] east = axis(bounds.getMinX(), bounds.getWidth(), columns);
+        double[] north = axis(bounds.getMinY(), bounds.getHeight(), rows);
+        CandidateHeap candidates = new CandidateHeap((int) cells);
+        initialize(candidates, east, north, bounds);
+        candidates.build();
+        while (candidates.bestRadius() >= minRadius) {
+            int best = candidates.bestIndex();
+            int column = best / rows;
+            int row = best % rows;
+            double radius = candidates.bestRadius();
+            placed.add(new Circle(east[column], north[row], radius));
+            candidates.decrease(best, 0);
+            int reach = (int) Math.min(Math.max(columns, rows), Math.ceil(2 * radius / gridResolution) + 1);
+            int lastColumn = column + Math.min(reach, columns - 1 - column);
+            int lastRow = row + Math.min(reach, rows - 1 - row);
+            for (int col = Math.max(0, column - reach); col <= lastColumn; col++) {
+                double deltaX = east[col] - east[column];
+                for (int line = Math.max(0, row - reach); line <= lastRow; line++) {
+                    int index = col * rows + line;
+                    double previous = candidates.radius[index];
+                    if (previous < minRadius) {
+                        continue;
+                    }
+                    double deltaY = north[line] - north[row];
+                    if (Math.abs(deltaX) >= radius + previous || Math.abs(deltaY) >= radius + previous) {
+                        continue;
+                    }
+                    double clearance = Math.hypot(deltaX, deltaY) - radius;
+                    if (clearance < previous) {
+                        candidates.decrease(index, clearance >= minRadius ? clearance : 0);
+                    }
                 }
             }
         }
         return placed;
     }
 
-    private List<Candidate> generateCandidates(Polygon shrunk) {
-        Envelope env = shrunk.getEnvelopeInternal();
-        IndexedFacetDistance boundaryIndex = new IndexedFacetDistance(shrunk.getExteriorRing());
-        List<Candidate> candidates = new ArrayList<>();
-        for (double x = env.getMinX() + gridResolution / 2; x < env.getMaxX(); x += gridResolution) {
-            for (double y = env.getMinY() + gridResolution / 2; y < env.getMaxY(); y += gridResolution) {
-                Coordinate coordinate = new Coordinate(x, y);
-                if (!shrunk.contains(geometryFactory.createPoint(coordinate))) {
-                    continue;
+    private int axisCount(double length) {
+        double count = Math.ceil((length - 2 * minRadius) / gridResolution);
+        if (!Double.isFinite(count) || count > Integer.MAX_VALUE - 8) {
+            throw new IllegalArgumentException("grid too large, increase gridResolution");
+        }
+        return Math.max(1, (int) count);
+    }
+
+    private double[] axis(double minimum, double length, int count) {
+        double start = minimum + (length - (count - 1) * gridResolution) / 2;
+        double[] coordinates = new double[count];
+        for (int index = 0; index < count; index++) {
+            coordinates[index] = start + index * gridResolution;
+            if (index > 0 && coordinates[index] <= coordinates[index - 1]) {
+                throw new IllegalArgumentException("gridResolution is below coordinate precision");
+            }
+        }
+        return coordinates;
+    }
+
+    private void initialize(CandidateHeap candidates, double[] east, double[] north, Envelope bounds) {
+        boolean rectangle = boundary.isRectangle();
+        IndexedPointInAreaLocator locator = rectangle ? null : new IndexedPointInAreaLocator(boundary);
+        IndexedFacetDistance edges = rectangle ? null : new IndexedFacetDistance(boundary.getExteriorRing());
+        ObstacleIndex index = obstacles.isEmpty() ? null : new ObstacleIndex(obstacles);
+        Coordinate point = new Coordinate();
+        for (int column = 0; column < east.length; column++) {
+            point.x = east[column];
+            double horizontal = Math.min(point.x - bounds.getMinX(), bounds.getMaxX() - point.x);
+            for (int row = 0; row < north.length; row++) {
+                point.y = north[row];
+                double radius;
+                if (rectangle) {
+                    radius = Math.min(horizontal, Math.min(point.y - bounds.getMinY(), bounds.getMaxY() - point.y));
+                } else {
+                    if (locator.locate(point) != Location.INTERIOR) {
+                        continue;
+                    }
+                    radius = edges.distance(boundary.getFactory().createPoint(point));
                 }
-                double maxRadius = computeMaxRadius(x, y, shrunk, boundaryIndex);
-                if (maxRadius >= minRadius) {
-                    candidates.add(new Candidate(x, y, maxRadius));
+                if (index != null && radius >= minRadius) {
+                    radius = index.limit(point, radius);
+                }
+                if (radius >= minRadius) {
+                    candidates.add(column * north.length + row, radius);
                 }
             }
         }
-        return candidates;
     }
 
-    private double computeMaxRadius(double x, double y, Polygon shrunk, IndexedFacetDistance boundaryIndex) {
-        double boundaryClearance = boundaryIndex.distance(geometryFactory.createPoint(new Coordinate(x, y)));
-        double radius = boundaryClearance;
-        for (ExistingCircle obstacle : obstacles) {
-            double dist = Math.hypot(x - obstacle.getX(), y - obstacle.getY()) - obstacle.getRadius();
-            radius = Math.min(radius, dist);
+    private static void validateRing(double[][] vertices) {
+        if (vertices == null || vertices.length < 3) {
+            throw new IllegalArgumentException("boundary must have at least 3 vertices");
         }
-        return Math.max(radius, 0);
-    }
-
-    private STRtree buildCandidateTree(List<Candidate> candidates) {
-        STRtree tree = new STRtree();
-        for (Candidate candidate : candidates) {
-            tree.insert(new Envelope(candidate.x, candidate.x, candidate.y, candidate.y), candidate);
+        for (double[] vertex : vertices) {
+            if (vertex == null || vertex.length < 2 || !Double.isFinite(vertex[0]) || !Double.isFinite(vertex[1])) {
+                throw new IllegalArgumentException("expected finite coordinate pairs");
+            }
         }
-        tree.build();
-        return tree;
-    }
-
-    @SuppressWarnings("unchecked")
-    private List<Candidate> queryCandidates(STRtree tree, double x, double y, double searchRadius) {
-        Envelope env = new Envelope(x - searchRadius, x + searchRadius, y - searchRadius, y + searchRadius);
-        return tree.query(env);
-    }
-
-    private STRtree buildObstacleTree() {
-        STRtree tree = new STRtree();
-        for (ExistingCircle obstacle : obstacles) {
-            Envelope env = new Envelope(
-                    obstacle.getX() - obstacle.getRadius(), obstacle.getX() + obstacle.getRadius(),
-                    obstacle.getY() - obstacle.getRadius(), obstacle.getY() + obstacle.getRadius());
-            tree.insert(env, obstacle);
-        }
-        tree.build();
-        return tree;
-    }
-
-    @SuppressWarnings("unchecked")
-    private List<ExistingCircle> queryNearby(STRtree tree, double x, double y, double searchRadius) {
-        Envelope env = new Envelope(
-                x - searchRadius, x + searchRadius, y - searchRadius, y + searchRadius);
-        return tree.query(env);
     }
 
     private static Polygon buildPolygon(double[][] vertices) {
-        GeometryFactory factory = new GeometryFactory();
-        int count = vertices.length;
-        Coordinate[] coordinates = new Coordinate[count + 1];
-        for (int i = 0; i < count; i++) {
-            coordinates[i] = new Coordinate(vertices[i][0], vertices[i][1]);
+        double[] last = vertices[vertices.length - 1];
+        boolean closed = vertices[0][0] == last[0] && vertices[0][1] == last[1];
+        Coordinate[] coordinates = new Coordinate[vertices.length + (closed ? 0 : 1)];
+        for (int index = 0; index < vertices.length; index++) {
+            coordinates[index] = new Coordinate(vertices[index][0], vertices[index][1]);
         }
-        coordinates[count] = coordinates[0];
-        LinearRing ring = factory.createLinearRing(coordinates);
-        return factory.createPolygon(ring, null);
+        coordinates[coordinates.length - 1] = coordinates[0];
+        Polygon polygon = new GeometryFactory().createPolygon(coordinates);
+        if (!polygon.isValid() || !Double.isFinite(polygon.getArea()) || polygon.getArea() <= 0) {
+            throw new IllegalArgumentException("boundary must be a valid simple polygon with positive area");
+        }
+        return polygon;
     }
 
-    private static final class Candidate {
-        final double x;
-        final double y;
-        double radius;
-        boolean placed;
-        boolean stale;
+    private static final class ObstacleIndex implements ItemVisitor {
+        private final STRtree tree = new STRtree();
+        private final Envelope search = new Envelope();
+        private Coordinate center;
+        private double radius;
 
-        Candidate(double x, double y, double radius) {
-            this.x = x;
-            this.y = y;
-            this.radius = radius;
+        ObstacleIndex(List<ExistingCircle> obstacles) {
+            for (ExistingCircle circle : obstacles) {
+                double size = circle.getRadius();
+                tree.insert(new Envelope(circle.getX() - size, circle.getX() + size,
+                        circle.getY() - size, circle.getY() + size), circle);
+            }
+            tree.build();
+        }
+
+        double limit(Coordinate point, double maximum) {
+            center = point;
+            radius = maximum;
+            search.init(point.x - maximum, point.x + maximum, point.y - maximum, point.y + maximum);
+            tree.query(search, this);
+            return radius;
+        }
+
+        @Override
+        public void visitItem(Object item) {
+            ExistingCircle obstacle = (ExistingCircle) item;
+            double deltaX = center.x - obstacle.getX();
+            double deltaY = center.y - obstacle.getY();
+            double reach = radius + obstacle.getRadius();
+            if (Math.abs(deltaX) < reach && Math.abs(deltaY) < reach) {
+                radius = Math.min(radius, Math.hypot(deltaX, deltaY) - obstacle.getRadius());
+            }
+        }
+    }
+
+    private static final class CandidateHeap {
+        final double[] radius;
+        private final int[] heap;
+        private final int[] position;
+        private int size;
+
+        CandidateHeap(int cells) {
+            radius = new double[cells];
+            heap = new int[cells];
+            position = new int[cells];
+        }
+
+        void add(int index, double value) {
+            radius[index] = value;
+            position[index] = size;
+            heap[size++] = index;
+        }
+
+        void build() {
+            for (int slot = size / 2 - 1; slot >= 0; slot--) {
+                siftDown(slot);
+            }
+        }
+
+        int bestIndex() {
+            return heap[0];
+        }
+
+        double bestRadius() {
+            return size == 0 ? 0 : radius[bestIndex()];
+        }
+
+        void decrease(int index, double value) {
+            radius[index] = value;
+            siftDown(position[index]);
+        }
+
+        private boolean higher(int left, int right) {
+            return radius[left] > radius[right] || (radius[left] == radius[right] && left < right);
+        }
+
+        private void siftDown(int slot) {
+            int index = heap[slot];
+            while (slot < size / 2) {
+                int child = 2 * slot + 1;
+                if (child + 1 < size && higher(heap[child + 1], heap[child])) {
+                    child++;
+                }
+                if (!higher(heap[child], index)) {
+                    break;
+                }
+                heap[slot] = heap[child];
+                position[heap[slot]] = slot;
+                slot = child;
+            }
+            heap[slot] = index;
+            position[index] = slot;
         }
     }
 }

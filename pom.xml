@@ -23,7 +23,7 @@
     <developers>
         <developer>
             <id>chrisp12138</id>
-            <name>chenpan</name>
+            <name>Chrisp12138</name>
             <url>https://github.com/Chrisp12138</url>
         </developer>
     </developers>
@@ -114,6 +114,9 @@
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-gpg-plugin</artifactId>
                         <version>3.2.4</version>
+                        <configuration>
+                            <keyname>70C06461C33AF299D8114681B90628DE0A3E7C0C</keyname>
+                        </configuration>
                         <executions>
                             <execution>
                                 <id>sign-artifacts</id>
@@ -127,12 +130,12 @@
                     <plugin>
                         <groupId>org.sonatype.central</groupId>
                         <artifactId>central-publishing-maven-plugin</artifactId>
-                        <version>0.6.0</version>
+                        <version>0.12.0</version>
                         <extensions>true</extensions>
                         <configuration>
-                            <publishingServerId>central</publishingServerId>
+                            <publishingServerId>circlefit-central</publishingServerId>
                             <autoPublish>true</autoPublish>
-                            <waitUntil>validated</waitUntil>
+                            <waitUntil>published</waitUntil>
                         </configuration>
                     </plugin>
                 </plugins>
